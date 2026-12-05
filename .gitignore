@@ -1,0 +1,16 @@
+# Virtual environments & Python caches
+DDET-MTD/venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+
+# Large media & archives
+*.zip
+*.mp4
+WhatsApp Unknown 2026-12-03 at 5.19.38 PM/
+
+# OS / Editor
+.DS_Store
+Thumbs.db

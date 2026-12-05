@@ -1,0 +1,76 @@
+The **ITECH IT7900P** is a massive asset for your DDET-MTD capstone. Elevating your defense framework from a pure Python simulation to a **Power Hardware-in-the-Loop (PHIL)** demonstration using a professional Regenerative Grid Simulator will significantly impress an electrical engineering evaluation committee.
+
+Instead of just mathematically simulating the smart grid in PyPower, you can use the IT7900P to physically generate the AC power flows, mimic the transmission line impedance, and execute the physical Moving Target Defense (MTD) in real-time.
+
+Here is exactly how the features of the IT7900P map directly to the phases of your DDET-MTD project.
+
+### 1. Physical Grid & Telemetry Generation (Phase 1 & 2)
+
+Your LSTM-Autoencoder needs to learn the difference between natural grid fluctuations (like a sudden drop in solar power) and malicious cyber-attacks. The IT7900P is built precisely for this kind of dynamic grid simulation.
+
+* **Three-Phase AC Output:** The instrument can operate in 3-phase mode (up to 350V L-N) with WYE or Delta connections. You can physically wire it to a localized resistive/inductive load bank in your lab to create a physical testbed.
+
+
+* **Surge/Sag & Sweep Functions:** Instead of writing Python scripts to simulate cloud-cover over solar panels, you can use the IT7900P's built-in **Surge/Sag** and **Sweep** functions to physically generate voltage dips, frequency shifts, and step-ladder power fluctuations.
+
+
+* **Standard IEC Testing Curves:** The instrument has built-in IEC 61000-4-11 and 4-28 test curves (voltage dips, interruptions, and variations). Running these standards physically will generate highly realistic, noisy SCADA training data for your PyTorch LSTM model.
+
+
+
+### 2. Hardware-Level False Data Injection (Phase 3)
+
+To prove your defense works, you must inject an attack vector ($a = Hc$) into the telemetry.
+
+* **Arbitrary Waveform & THD Injection:** You can calculate the stealthy FDIA vector in Python, export it as a CSV file, and use the IT7900P's **User-defined Waveform** or **THD (Total Harmonic Distortion)** import function via USB.
+
+
+* **Voltage Signal Simulation:** The instrument can act as a Power Amplifier for PHIL. You can stream your Python-generated compromised telemetry directly into the IT7900P's external analog interface (if your lab has the IT-E177 RS232+Analog option installed). The simulator will physically output the compromised voltage waves.
+
+
+
+### 3. Executing the Physical MTD (Phase 4)
+
+The core of your event-triggered defense is temporarily changing the physical transmission line reactances ($\Delta H$) using D-FACTS devices to expose the hidden attack.
+
+* **Programmable Output Impedance (The "Virtual D-FACTS"):** You do not need to buy expensive, physical switched-capacitors or inductors for your lab. The IT7900P features **Programmable Output Impedance**, allowing you to dynamically set the output Resistance (R) from $0-1000\text{ m}\Omega$ and Inductance (L) from $0-1000\text{ }\mu\text{H}$ via the Configuration menu. When your Python bilevel optimizer calculates the required reactance perturbation ($\Delta b_{ij}$), it can command the IT7900P to instantly change its internal L value, physically altering the grid's Jacobian matrix in real-time.
+
+
+
+### 4. Closed-Loop Real-Time Triggering (Phase 5)
+
+The DDET-MTD requires the physical defense to activate *only* when the deep learning model flags an anomaly.
+
+* **Digital I/O Interface:** The rear panel of the IT7900P features a highly configurable Digital I/O block (Pins IO-1 through IO-7).
+
+
+* **Implementation:** You can connect the output of your Python script (running on a Raspberry Pi or lab PC) to **Digital IO-6 (TRIG1-in)** or **Digital IO-1 (Inhibit/Output control)**.
+
+
+* When the LSTM Autoencoder's reconstruction loss exceeds the 99th-percentile threshold ($\eta_{det}$), Python sends a 5V TTL pulse to the IT7900P's Digital IO.
+* The IT7900P receives the trigger and instantly executes a pre-programmed **List Function** step that alters the programmable impedance (MTD activation).
+
+
+* You then read the post-MTD measurement back into Python to show the residual spiking past the $\chi^2$ threshold, confirming the attack.
+
+
+
+---
+
+### Your Revised Hardware-in-the-Loop Setup
+
+To utilize this in the laboratory, you will configure a closed-loop system bridging your Python intelligence with the IT7900P's physical power delivery.
+
+1. **The Physical Plant:** Set the IT7900P to **Voltage Source Mode $\to$ 3-Phase $\to$ AC Mode**. Connect the output terminals (A, B, C, N) to a standard lab load (e.g., resistive load banks or a small 3-phase induction motor).
+
+
+2. **Data Acquisition (DAQ):** Connect the IT7900P via **LAN or USB** (set USB device class to TMC/VCP in the menu) to your workstation. Write a Python script using standard SCPI commands to continuously pull the real-time Vrms, Irms, and Active Power ($P$) into your LSTM-AE sliding window.
+
+
+3. **The ML Trigger Loop:** Your PyTorch model processes the incoming telemetry. If $A(t) \le \eta_{det}$, the loop continues. If $A(t) > \eta_{det}$, Python triggers the CVXPY bilevel optimizer.
+4. **The Physical Defense Actuation:** Python sends a SCPI command (or a Digital I/O hardware pulse) to the IT7900P, instructing it to shift its Programmable Inductance (L) by the calculated $\pm 20\%$.
+
+
+5. **Validation:** The DAQ pulls the very next set of physical measurements. Because the physical inductance changed, the attacker's static mathematical vector breaks. Python calculates the new residual $\Vert{}r_{MTD}\Vert{}^2$, sees it spike, and confirms the cyber-attack.
+
+**Next steps for the lab:** Check the rear panel of your IT7900P to see if the **LAN/USB** interfaces are active and if the **Digital-IO** block is accessible. Verify if your specific model allows SCPI command control over the Programmable Impedance feature over the LAN port.

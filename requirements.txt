@@ -1,0 +1,24 @@
+# Core DDET-MTD + IT7912P PHIL Requirements
+# Tested on Python 3.10 (Windows)
+numpy>=1.26,<3.0
+scipy>=1.13
+pandas>=2.2
+matplotlib>=3.9
+tqdm>=4.66
+torch>=2.2
+PYPOWER>=5.1.16
+cvxpy>=1.5
+clarabel>=0.9
+scs>=3.2
+osqp>=0.6
+PyVISA>=1.14
+PyVISA-py>=0.7
+ifaddr>=0.2
+zeroconf>=0.130
+psutil>=5.9
+pypdf>=4.0
+python-pptx>=1.0
+# Optional (if using USB VCP serial COM port instead of LAN Ethernet):
+# pyserial>=3.5
+# Optional (if using Academic MOSEK license instead of CLARABEL):
+# mosek>=10.0
