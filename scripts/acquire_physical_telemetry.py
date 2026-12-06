@@ -21,6 +21,7 @@ from it7912p_driver import (
     IT7912PController,
     VISA_AVAILABLE,
     pyvisa,
+    resolve_virtual_rl_load,
 )
 
 
@@ -56,6 +57,7 @@ def run_physical_acquisition(
     i_limit=15.0,
     nominal_l_uh=500.0,
     output_csv=None,
+    virtual_load="auto",
 ):
     if output_csv is None:
         output_csv = os.path.join(PROJECT_ROOT, "data", "physical_it7912p_telemetry.csv")
@@ -75,14 +77,18 @@ def run_physical_acquisition(
         dev.set_output(True)
         dev.set_virtual_dfacts_impedance(r_mohm=50.0, l_uh=nominal_l_uh)
 
-        print("\n" + "=" * 86)
+        print("\n" + "=" * 99)
         print(f" STREAMING REAL PHYSICAL TELEMETRY FROM IT7912P ({samples} samples)")
-        print("=" * 86)
-        print(f"{'Sample':<8} | {'V_rms (V)':<11} | {'I_rms (A)':<11} | {'P_act (W)':<13} | {'Q_var (var)':<12} | {'Freq (Hz)':<10}")
-        print("-" * 86)
+        print("=" * 99)
+        print(
+            f"{'Sample':<7} | {'V_rms (V)':<10} | {'I_rms (A)':<10} | "
+            f"{'P_act (W)':<11} | {'Q_var (var)':<11} | {'Freq (Hz)':<10} | {'VLoad_P(W)':<11}"
+        )
+        print("-" * 99)
 
         trig_step = max(3, samples // 2)
         reset_step = max(trig_step + 5, int(samples * 0.8))
+        vload_banner_printed = False
 
         for k in range(1, samples + 1):
             if k == trig_step:
@@ -94,12 +100,25 @@ def run_physical_acquisition(
                 dev.set_virtual_dfacts_impedance(r_mohm=50.0, l_uh=nominal_l_uh)
 
             data = dev.query_telemetry()
+            vload_active, (_, i_v, p_v, q_v) = resolve_virtual_rl_load(data, virtual_load=virtual_load)
+            if vload_active and not vload_banner_printed:
+                print(
+                    f"[Virtual RL Load] Engaged (hw_I={data['i_rms']:.3f} A, mode={virtual_load}): "
+                    "keeping raw ADC columns intact and logging coupled vload_* columns."
+                )
+                vload_banner_printed = True
+
             data["sample_index"] = k
+            data["virtual_load_active"] = bool(vload_active)
+            data["vload_i_rms"] = float(i_v)
+            data["vload_p_act_w"] = float(p_v)
+            data["vload_q_reac_var"] = float(q_v)
             records.append(data)
 
             print(
-                f"{k:<8} | {data['v_rms']:<11.3f} | {data['i_rms']:<11.3f} | "
-                f"{data['p_act_w']:<13.2f} | {data['q_reac_var']:<12.2f} | {data['freq_hz']:<10.3f}"
+                f"{k:<7} | {data['v_rms']:<10.3f} | {data['i_rms']:<10.3f} | "
+                f"{data['p_act_w']:<11.2f} | {data['q_reac_var']:<11.2f} | "
+                f"{data['freq_hz']:<10.3f} | {data['vload_p_act_w']:<11.2f}"
             )
             time.sleep(sample_interval_s)
 
@@ -127,6 +146,12 @@ if __name__ == "__main__":
     parser.add_argument("--v-rms", type=float, default=230.0, help="Phase-to-neutral AC RMS voltage (V)")
     parser.add_argument("--i-limit", type=float, default=15.0, help="RMS over-current limit per phase (A, max 30A in 3-phase)")
     parser.add_argument("--out", type=str, default=None, help="Output CSV path")
+    parser.add_argument(
+        "--virtual-load",
+        choices=["auto", "always", "never"],
+        default="auto",
+        help="Virtual 3-phase RL load calculation when unloaded (default: auto if I_rms < 0.2A)",
+    )
     args = parser.parse_args()
 
     if args.scan:
@@ -142,4 +167,5 @@ if __name__ == "__main__":
         v_rms=args.v_rms,
         i_limit=args.i_limit,
         output_csv=args.out,
+        virtual_load=args.virtual_load,
     )

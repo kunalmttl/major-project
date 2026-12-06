@@ -3,7 +3,7 @@
 > **Notice to Future AI Agents & Team Members:**  
 > This file is the single source of truth for the entire capstone project. Read this file first upon opening the workspace to immediately load the complete technical formulation, verified lab hardware details, software patches, solver setup, laptop migration workflow, and remaining tasks.
 
-**Last Updated:** 2026-12-05
+**Last Updated:** 2026-12-06
 
 ---
 
@@ -74,7 +74,8 @@ Inspected from actual lab photographs, walkthrough video (`WhatsApp Unknown 2026
   * Built-in Web UI: `http://192.168.29.167` (Sec. 11.2, p. 238)
 * **`USB` (Rear Type-B):** **FREE.** Currently set to `USB type = Device`, `USB device class = VCP` (Virtual COM Port). Switch `VCP -> TMC` on touchscreen if using PyVISA USBTMC instead of LAN.
 * **`Digital-IO` (Pins 1–7 + GND):** **ALL 7 PINS FREE.** Accepts/outputs 5V TTL (`IO-6: Trigger1`, `IO-7: Trigger2`, `IO-1: Inhibit`, `IO-4: Sync`, Sec. 8.12, pp. 145–148).
-* **3-Phase AC Output Terminals (`L1, L2, L3, PE`):** Wired with power cables behind rack shelf. **MANDATORY LAB CHECK BEFORE `OUTP ON`:** Confirm with lab staff what load bank / DUT is connected to those terminals! Keep `Remote Sense = Off` (unless `Sense ABCN` leads are physically wired, Sec. 3.2 p. 32) and `Off mode = Open-Z` or `High-Z` (never `Short`). **Note Ohm's Law:** Physical current ($I > 0$ via a connected 3-phase load) is required for Programmable Output Inductance $\Delta L$ to produce an observable $\Delta V, \Delta Q$ drop!
+* **3-Phase AC Output Terminals (`L1, L2, L3, PE`):** Wired with power cables behind rack shelf. **MANDATORY LAB CHECK BEFORE `OUTP ON`:** Confirm with lab staff what (if anything) is connected to those terminals! Keep `Remote Sense = Off` (unless `Sense ABCN` leads are physically wired, Sec. 3.2 p. 32) and `Off mode = Open-Z` or `High-Z` (never `Short`).
+  * **Solo-Lab Unloaded Mode (No External 3-Phase Load Bank Available):** Verified across all 245 pages of [`IT7900P User Manual-EN.pdf`](file:///d:/Major%20Project/IT7900P%20User%20Manual-EN.pdf) that `IT7912P-350-90` in `Volt Source` mode has **no built-in internal dummy load**. When terminals are open (`I_rms < 0.2 A`), real hardware ADC `V_rms`, `freq_hz`, `-15%` physical voltage sags, and SCPI inductance `L` actuation still run on the instrument, while **`--virtual-load auto`** (default in `scripts/phil_closed_loop.py` and `scripts/acquire_physical_telemetry.py`) couples those real hardware measurements through `compute_virtual_rl_load()` ($Z_{\text{load}} = 18 + j6\;\Omega/\text{phase}$) so closed-loop PHIL operates safely without external high-power cabling.
 
 ---
 
@@ -107,14 +108,15 @@ Major Project/
 │   ├── evaluate_convergence.py         # Stage 1 & Stage 2 convergence verification
 │   └── saved_model/case14/             # checkpoint_rnn.pt (and backup if retrained)
 ├── scripts/                            # Portable standalone & PHIL integration scripts
-│   ├── it7912p_driver.py               # Shared hardware/mock driver (raw TCP 30000 + VISA + SCPI probe)
+│   ├── it7912p_driver.py               # Shared driver (raw TCP 30000 + VISA + SCPI probe + Virtual RL Load)
 │   ├── it7912p_lan_probe.py            # Safe lab LAN diagnostic & SCPI header verifier (OUTP stays OFF)
-│   ├── phil_closed_loop.py             # End-to-End Closed-Loop PHIL controller (--mode mock|live)
+│   ├── phil_closed_loop.py             # End-to-End Closed-Loop PHIL controller (--mode mock|live --virtual-load)
 │   ├── it7900p_daq.py                  # Phase 4 demo wrapper around it7912p_driver
-│   ├── acquire_physical_telemetry.py   # Fail-fast real hardware CSV telemetry logger
+│   ├── acquire_physical_telemetry.py   # Fail-fast real hardware CSV logger (+ vload_* columns when unloaded)
 │   ├── verify_bdd_bypass.py            # Phase 2 mathematical proof (||SH||_F ~ 0, 0% BDD detection)
 │   ├── evaluate_lstm_ae.py             # Phase 3 LSTM-AE ROC/TPR/localization evaluation
-│   └── setup_laptop.ps1                # One-click PowerShell setup script for new Windows laptops
+│   ├── setup_laptop.ps1                # One-click PowerShell setup script for new Windows laptops
+│   └── run_lab_suite.ps1               # One-command 3-stage lab runner (Probe -> DAQ -> Closed-Loop PHIL)
 ├── figures/                            # Generated presentation & verification plots
 ├── data/                               # Live PHIL logs & acquired hardware telemetry CSVs
 ├── WSYCUHK_FDIA/                       # Multi-label CNN/GBDT FDIA reference repo (Wang et al.)
@@ -133,21 +135,24 @@ Major Project/
    * `scripts/evaluate_lstm_ae.py`: used `getattr(np, "trapezoid", np.trapz)` + portable paths.
 3. **Dataset Generation Accelerated & Expanded (`DDET-MTD/gen_data/run_pipeline.py`):**
    * Fixed working-directory path issues and added multi-core `ProcessPoolExecutor` (~10x speedup, `~7 it/s` across 10 workers instead of `0.8s/step`).
-4. **Driverless Portable LAN Stack (`scripts/it7912p_driver.py`):**
+4. **Driverless Portable LAN Stack & Unloaded Virtual RL Load (`scripts/it7912p_driver.py`):**
    * Targets actual instrument config (`192.168.29.167`, port `30000`) by default (overridable via `--ip`, `--port`, `IT7912P_IP`, `IT7912P_PORT`).
    * Uses **pure Python TCP `socket` first**, so moving to another laptop works **without installing NI-VISA**, with PyVISA `SOCKET` / `VXI-11` / `USBTMC` fallbacks.
-   * Built-in `probe_impedance_scpi()` safely tests candidate `OUTP:IMP:*` / `SOUR:IMP:*` SCPI headers against `SYST:ERR?` before sending writes (because exact impedance SCPI syntax resides in the separate *IT7900 Programming Guide*, not the User Manual!).
+   * Built-in `probe_impedance_scpi()` safely tests candidate `OUTP:IMP:*` / `SOUR:IMP:*` SCPI headers against `SYST:ERR?` before sending writes; `configure_3phase_ac()` defaults `loop_speed=None` to avoid spurious `SYST:LOOP` queue errors unless requested.
+   * Built-in `compute_virtual_rl_load()` and `resolve_virtual_rl_load()` automatically engage Virtual 3-phase RL Load coupling (`--virtual-load auto`) if terminals are unloaded (`I_rms < 0.2 A`), while logging `hw_i_rms` / raw ADC columns transparently.
 
 ---
 
 ## 5. Step-by-Step Laptop Transfer & Lab Bring-Up Protocol
 
-When transferring the `Major Project` folder to a **new Windows laptop** for lab testing:
+When transferring `Major Project` to a **new Windows laptop** for lab testing:
 
-1. **Copy Folder & Rebuild Virtual Environment:**
+1. **Clone Repo (or Copy Folder) & Rebuild Virtual Environment:**
    *(Do NOT rely on a copied `DDET-MTD/venv` — Windows venv launchers hardcode absolute paths.)*
-   Open PowerShell inside the copied project folder and run:
+   Open PowerShell inside the project folder and run:
    ```powershell
+   git clone https://github.com/kunalmttl/major-project.git
+   cd major-project
    powershell -ExecutionPolicy Bypass -File ".\scripts\setup_laptop.ps1"
    ```
    This installs `requirements.txt` into a fresh `DDET-MTD\venv` and verifies offline solvers + mock PHIL probe.
@@ -159,18 +164,15 @@ When transferring the `Major Project` folder to a **new Windows laptop** for lab
      * *(Admin PowerShell shortcut: `netsh interface ip set address name="Ethernet" static 192.168.29.10 255.255.255.0 192.168.29.1`)*
    * Verify in browser: `http://192.168.29.167` opens the ITECH Web Server.
 
-3. **Run Safe Hardware Probe (Power Output Remains OFF):**
+3. **Run One-Command Solo Lab Suite (`110 V`, `5 A`, Unloaded-Safe Auto Virtual Load):**
+   Check visually that AC output leads are safely insulated/open (or connected to a verified load bank), `Remote Sense = Off`, and `Off mode = Open-Z`, then run:
    ```powershell
-   & ".\DDET-MTD\venv\Scripts\python.exe" ".\scripts\it7912p_lan_probe.py"
+   powershell -ExecutionPolicy Bypass -File ".\scripts\run_lab_suite.ps1"
    ```
-   Confirm `*IDN?`, zero initial errors, telemetry register readability, and which impedance SCPI header the firmware accepts.
-
-4. **Confirm Physical 3-Phase Load & Run Closed-Loop PHIL:**
-   Once lab staff confirms a safe 3-phase load bank is connected (adjust `--v-rms` and `--i-limit` to match your load rating):
-   ```powershell
-   & ".\DDET-MTD\venv\Scripts\python.exe" ".\scripts\phil_closed_loop.py" --mode live --v-rms 110 --i-limit 10 --scenario all
-   ```
-   Outputs: CSV trace at `data/phil_closed_loop_log.csv` and 3-panel plot at `figures/phil_closed_loop_demo.png`.
+   This automatically executes:
+   1. `scripts/it7912p_lan_probe.py` (output stays OFF; aborts safely if LAN/SCPI fails)
+   2. `scripts/acquire_physical_telemetry.py --v-rms 110 --i-limit 5 --samples 30 --interval 0.5 --virtual-load auto` $\to$ `data/physical_it7912p_telemetry.csv`
+   3. `scripts/phil_closed_loop.py --mode live --v-rms 110 --i-limit 5 --virtual-load auto --scenario all` $\to$ `data/phil_closed_loop_log.csv` + `figures/phil_closed_loop_demo.png`
 
 ---
 
@@ -206,7 +208,6 @@ Push-Location ".\DDET-MTD"; & ".\venv\Scripts\python.exe" "evaluate_convergence.
   * Stealthy FDIA ($a = Hc$, `t=12,13`): Pre-MTD BDD blind (`46.17, 38.91 < 62.89`), LSTM-AE triggers (`25.789, 25.672 >> 0.0195`), IT7912P actuates `L` (`446 / 400 uH`), Post-MTD BDD spikes (`23759.52, 29348.10 >> 62.89`) $\rightarrow$ `CONFIRMED FDIA (ch=[58, 21, 34, 54])`.
   * Outputs: `data/phil_closed_loop_log.csv` and `figures/phil_closed_loop_demo.png`.
 * **Pending Physical Lab Milestones (On Campus With `IT7912P-350-90`):**
-  1. Run `it7912p_lan_probe.py` connected to `IT7912P-350-90` (`192.168.29.167:30000`) and verify exact Programmable Output Impedance SCPI command (`OUTP:IMP:STAT` / `OUTP:IMP:RES` / `OUTP:IMP:IND` or firmware equivalent).
-  2. Connect/verify 3-phase load bank on rear AC output (`Slow` loop speed for inductive load; `Remote Sense = Off`).
-  3. Capture live closed-loop logs & oscilloscope/Web UI screenshots for: Normal operation, Benign physical sag (false-positive dismissal), and Live MITM FDIA $a=Hc$ confirmation (`phil_closed_loop.py --mode live`).
-  4. Optional enhancement: Wire rear `Digital IO-6 (Trigger1)` for hardware TTL trigger timing comparison & tap `IT-E177` `V_M / I_M` analog outputs onto an oscilloscope.
+  1. Run `powershell -ExecutionPolicy Bypass -File ".\scripts\run_lab_suite.ps1"` connected to `IT7912P-350-90` (`192.168.29.167:30000`) with safe solo defaults (`110 V`, `5 A`, `Remote Sense = Off`, `Off mode = Open-Z`) and verify SCPI impedance header acceptance + live unloaded Virtual RL Load telemetry.
+  2. Capture & archive the live `data/physical_it7912p_telemetry.csv`, `data/phil_closed_loop_log.csv`, `figures/phil_closed_loop_demo.png`, plus Web UI (`http://192.168.29.167`) / front-panel photos for Normal operation, Benign `-15%` physical voltage sag dismissal, and Stealthy FDIA confirmation.
+  3. Optional follow-up (if lab staff assists with a wired 3-phase load bank later): re-run with `--virtual-load never` and appropriate `--i-limit` to measure live $\Delta I / \Delta P / \Delta Q$ directly on physical load hardware, or wire `Digital IO-6` + `IT-E177` `V_M/I_M` to an oscilloscope.

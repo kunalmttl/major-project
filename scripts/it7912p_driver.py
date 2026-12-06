@@ -37,6 +37,79 @@ DEFAULT_PORT = int(os.environ.get("IT7912P_PORT", "30000"))
 DEFAULT_RESOURCE = os.environ.get("IT7912P_RESOURCE", "")
 
 
+def compute_virtual_rl_load(
+    v_rms: float,
+    freq_hz: float,
+    r_mohm: float,
+    l_uh: float,
+    r_load_ohm: float = 18.0,
+    x_load_ohm: float = 6.0,
+) -> Tuple[float, float, float, float]:
+    """
+    Compute balanced 3-phase RL load bank response `(v_load_rms, i_rms, p_3ph_w, q_3ph_var)`
+    driven by a line-to-neutral source voltage `v_rms` through programmable output
+    impedance `(r_mohm, l_uh)` into nominal benchtop load `R + jX = 18.0 + j6.0 Ohm/phase`.
+    """
+    if abs(float(v_rms)) <= 1e-3:
+        return 0.0, 0.0, 0.0, 0.0
+
+    omega = 2.0 * np.pi * float(freq_hz)
+    r_line = float(r_mohm) * 1e-3
+    x_line = omega * (float(l_uh) * 1e-6)
+
+    z_line = r_line + 1j * x_line
+    z_load = float(r_load_ohm) + 1j * float(x_load_ohm)
+    z_tot = z_line + z_load
+
+    i_phasor = float(v_rms) / z_tot
+    v_load_phasor = i_phasor * z_load
+    s_3ph = 3.0 * v_load_phasor * np.conj(i_phasor)
+
+    return (
+        float(abs(v_load_phasor)),
+        float(abs(i_phasor)),
+        float(np.real(s_3ph)),
+        float(np.imag(s_3ph)),
+    )
+
+
+def resolve_virtual_rl_load(
+    telemetry: Dict[str, Any],
+    virtual_load: str = "auto",
+    i_threshold_a: float = 0.2,
+    r_load_ohm: float = 18.0,
+    x_load_ohm: float = 6.0,
+) -> Tuple[bool, Tuple[float, float, float, float]]:
+    """
+    Decide whether to engage Virtual RL Load coupling for unloaded IT7912P terminals.
+
+    Returns `(active, (v_load_rms, i_rms, p_3ph_w, q_3ph_var))`.
+    """
+    if virtual_load not in ("auto", "always", "never"):
+        raise ValueError(f"Unsupported virtual_load mode: {virtual_load!r}")
+
+    hw_v = float(telemetry.get("v_rms", 0.0))
+    hw_i = float(telemetry.get("i_rms", 0.0))
+    hw_p = float(telemetry.get("p_act_w", 0.0))
+    hw_q = float(telemetry.get("q_reac_var", 0.0))
+
+    engage = (virtual_load == "always") or (
+        virtual_load == "auto" and abs(hw_i) < float(i_threshold_a)
+    )
+    if not engage:
+        return False, (hw_v, hw_i, hw_p, hw_q)
+
+    vals = compute_virtual_rl_load(
+        v_rms=hw_v,
+        freq_hz=float(telemetry.get("freq_hz", 50.0)),
+        r_mohm=float(telemetry.get("r_mohm", 50.0)),
+        l_uh=float(telemetry.get("l_uh", 500.0)),
+        r_load_ohm=r_load_ohm,
+        x_load_ohm=x_load_ohm,
+    )
+    return True, vals
+
+
 def get_local_ipv4_addresses() -> List[str]:
     """Return non-loopback IPv4 addresses currently active on this laptop."""
     ips: List[str] = []
@@ -391,7 +464,7 @@ class IT7912PController:
         freq: float = 50.0,
         i_limit: float = 15.0,
         three_phase: bool = True,
-        loop_speed: str = "LOW",
+        loop_speed: Optional[str] = None,
     ) -> None:
         """Configure Voltage Source mode cleanly with IT7912P safety caps."""
         self.three_phase = bool(three_phase)
@@ -572,29 +645,20 @@ class IT7912PController:
             }
 
         # Realistic 3-phase RL benchtop circuit model (Source + Programmable Output Impedance -> RL Load Bank)
-        # Nominal benchtop RL load: R_load = 18.0 Ohm/phase, X_load = 6.0 Ohm/phase (~3.7 kVA at 230V LN, PF ~ 0.95)
-        r_load = 18.0
-        x_load = 6.0
-        omega = 2.0 * np.pi * self.freq_set
-        r_line = self.current_r_mohm * 1e-3
-        x_line = omega * (self.current_l_uh * 1e-6)
-
-        z_line = r_line + 1j * x_line
-        z_load = r_load + 1j * x_load
-        z_tot = z_line + z_load
-
         e_src = self.v_set_ln if self.output_state else 0.0
+        v_clean, i_clean, p_clean, q_clean = compute_virtual_rl_load(
+            v_rms=e_src,
+            freq_hz=self.freq_set,
+            r_mohm=self.current_r_mohm,
+            l_uh=self.current_l_uh,
+        )
         if e_src <= 1e-3:
             v_term, i_mag, p_3ph, q_3ph = 0.0, 0.0, 0.0, 0.0
         else:
-            i_phasor = e_src / z_tot
-            v_load_phasor = i_phasor * z_load
-            s_3ph = 3.0 * v_load_phasor * np.conj(i_phasor)
-
-            v_term = abs(v_load_phasor) + float(np.random.normal(0.0, 0.18))
-            i_mag = abs(i_phasor) + float(np.random.normal(0.0, 0.04))
-            p_3ph = float(np.real(s_3ph)) + float(np.random.normal(0.0, 12.0))
-            q_3ph = float(np.imag(s_3ph)) + float(np.random.normal(0.0, 10.0))
+            v_term = v_clean + float(np.random.normal(0.0, 0.18))
+            i_mag = i_clean + float(np.random.normal(0.0, 0.04))
+            p_3ph = p_clean + float(np.random.normal(0.0, 12.0))
+            q_3ph = q_clean + float(np.random.normal(0.0, 10.0))
 
         freq_meas = self.freq_set + float(np.random.normal(0.0, 0.01))
         return {

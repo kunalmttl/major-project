@@ -25,7 +25,7 @@ import copy
 import os
 import sys
 import time
-from typing import Dict, List
+from typing import Any, Dict, List
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -41,7 +41,29 @@ if SCRIPT_DIR not in sys.path:
 if DDET_MTD_DIR not in sys.path:
     sys.path.insert(0, DDET_MTD_DIR)
 
-from it7912p_driver import DEFAULT_IP, DEFAULT_PORT, IT7912PController
+from it7912p_driver import (
+    DEFAULT_IP,
+    DEFAULT_PORT,
+    IT7912PController,
+    resolve_virtual_rl_load,
+)
+
+
+def _apply_virtual_load_if_unloaded(hw: Dict[str, Any], virtual_load_mode: str) -> Dict[str, Any]:
+    """
+    Substitute coupled 3-phase Virtual RL Load power/current when IT7912P terminals are unloaded
+    (auto-triggered for I_rms < 0.2 A or forced via 'always'), while keeping real hardware V_rms,
+    frequency, and programmable impedance L/R values.
+    """
+    active, (_, i_v, p_v, q_v) = resolve_virtual_rl_load(hw, virtual_load=virtual_load_mode)
+    hw_out = dict(hw)
+    hw_out["hw_i_rms"] = float(hw.get("i_rms", 0.0))
+    hw_out["virtual_load_active"] = bool(active)
+    if active:
+        hw_out["i_rms"] = float(i_v)
+        hw_out["p_act_w"] = float(p_v)
+        hw_out["q_reac_var"] = float(q_v)
+    return hw_out
 
 
 def run_phil_closed_loop(
@@ -58,6 +80,7 @@ def run_phil_closed_loop(
     mtd_multiruns: int = 2,
     mtd_max_ite: int = 25,
     recover_max_steps: int = 250,
+    virtual_load: str = "auto",
 ):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(line_buffering=True)
@@ -77,7 +100,7 @@ def run_phil_closed_loop(
     print("   DDET-MTD CLOSED-LOOP PHIL EXECUTION (IEEE 14-BUS + ITECH IT7912P)    ")
     print("========================================================================")
     print(f"Execution mode   : {mode.upper()} | Scenario: {scenario}")
-    print(f"Hardware config  : V_LN={v_rms:.1f}V, I_lim={i_limit:.1f}A, L0={nominal_l_uh:.1f}uH, R0={nominal_r_mohm:.1f}mOhm")
+    print(f"Hardware config  : V_LN={v_rms:.1f}V, I_lim={i_limit:.1f}A, L0={nominal_l_uh:.1f}uH, R0={nominal_r_mohm:.1f}mOhm, VirtualLoad={virtual_load}")
 
     # 1. Load Power Grid Digital Twin & AI Detector
     case_class = load_case()
@@ -109,8 +132,14 @@ def run_phil_closed_loop(
         dev.set_virtual_dfacts_impedance(r_mohm=nominal_r_mohm, l_uh=nominal_l_uh)
         time.sleep(0.3 if mode == "mock" else 0.6)
 
-        # Calibrate lab baseline apparent power (avoid divide-by-zero if unloaded)
-        hw_init = dev.query_telemetry()
+        # Calibrate lab baseline apparent power (auto-engages coupled Virtual RL Load if unloaded)
+        hw_init = _apply_virtual_load_if_unloaded(dev.query_telemetry(), virtual_load)
+        if hw_init["virtual_load_active"]:
+            print(
+                f"[Virtual RL Load] Engaged (hw_I={hw_init['hw_i_rms']:.3f} A, mode={virtual_load}): "
+                f"I_v={hw_init['i_rms']:.2f} A, P_v={hw_init['p_act_w']:.1f} W, "
+                f"Q_v={hw_init['q_reac_var']:.1f} var driven by V_hw={hw_init['v_rms']:.2f} V"
+            )
         p_nom_lab = max(abs(hw_init["p_act_w"]), 500.0)
         q_nom_lab = hw_init["q_reac_var"]
 
@@ -152,7 +181,7 @@ def run_phil_closed_loop(
             dev.set_virtual_dfacts_impedance(r_mohm=nominal_r_mohm, l_uh=nominal_l_uh)
             time.sleep(0.08 if mode == "mock" else 0.35)
 
-            hw = dev.query_telemetry()
+            hw = _apply_virtual_load_if_unloaded(dev.query_telemetry(), virtual_load)
 
             # Map physical deviation onto pilot IEEE 14-bus load
             la_t = load_active_arr[step_idx].copy()
@@ -239,7 +268,7 @@ def run_phil_closed_loop(
                     l_actuated = float(np.clip(nominal_l_uh * (1.0 + capped_ratio), 0.0, dev.MAX_L_UH))
                     dev.set_virtual_dfacts_impedance(r_mohm=nominal_r_mohm, l_uh=l_actuated)
                     time.sleep(0.08 if mode == "mock" else 0.35)
-                    hw_post = dev.query_telemetry()
+                    hw_post = _apply_virtual_load_if_unloaded(dev.query_telemetry(), virtual_load)
 
                     # Build perturbed grid H_new reflecting actual MTD reactances
                     case_new = copy.deepcopy(case_class)
@@ -284,6 +313,8 @@ def run_phil_closed_loop(
                     "event": event,
                     "v_rms": hw["v_rms"],
                     "i_rms": hw["i_rms"],
+                    "hw_i_rms": hw["hw_i_rms"],
+                    "virtual_load_active": hw["virtual_load_active"],
                     "p_act_w": hw["p_act_w"],
                     "q_reac_var": hw["q_reac_var"],
                     "l_actuated_uh": l_actuated,
@@ -362,6 +393,12 @@ if __name__ == "__main__":
     parser.add_argument("--i-limit", type=float, default=15.0, help="Per-phase RMS protection current (A, max 30A in 3-phase)")
     parser.add_argument("--nominal-l", type=float, default=500.0, help="Nominal Virtual D-FACTS L (uH, max 1000uH)")
     parser.add_argument("--delta-cap", type=float, default=0.20, help="Hardware impedance perturbation cap ratio (+/-0.20 = +/-20%)")
+    parser.add_argument(
+        "--virtual-load",
+        choices=["auto", "always", "never"],
+        default="auto",
+        help="Virtual 3-phase RL load for unloaded IT7912P terminals (default: auto if I_rms < 0.2A)",
+    )
     args = parser.parse_args()
 
     run_phil_closed_loop(
@@ -374,4 +411,5 @@ if __name__ == "__main__":
         i_limit=args.i_limit,
         nominal_l_uh=args.nominal_l,
         hardware_delta_cap=args.delta_cap,
+        virtual_load=args.virtual_load,
     )
