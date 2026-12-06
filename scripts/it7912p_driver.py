@@ -361,6 +361,8 @@ class IT7912PController:
         self._imp_stat_cmd: Optional[str] = None
         self._imp_res_cmd: Optional[str] = None
         self._imp_ind_cmd: Optional[str] = None
+        self._imp_phase_suffix: Optional[str] = None
+        self._imp_probe_attempted: bool = False
         self._volt_cmd: str = "VOLT"
 
         if not self.mock:
@@ -524,44 +526,75 @@ class IT7912PController:
     def probe_impedance_scpi(self) -> Dict[str, Any]:
         """
         Safely query candidate SCPI headers for Programmable Output Impedance
-        and return whichever syntax this firmware accepts without error.
+        (IT7900 Programming Guide uses OUTPut:IMPedance[:STATe], :RESistance:LEVel,
+        :INDuctance:LEVel with optional [,A|B|C|CH1]) and return whichever syntax
+        this firmware accepts without error.
         """
+        self._imp_probe_attempted = True
         if self.mock:
-            self._imp_stat_cmd = "OUTP:IMP:STAT"
-            self._imp_res_cmd = "OUTP:IMP:RES"
-            self._imp_ind_cmd = "OUTP:IMP:IND"
+            self._imp_stat_cmd = "OUTP:IMP"
+            self._imp_res_cmd = "OUTP:IMP:RES:LEV"
+            self._imp_ind_cmd = "OUTP:IMP:IND:LEV"
+            self._imp_phase_suffix = None
             return {
                 "supported": True,
                 "stat_cmd": self._imp_stat_cmd,
                 "res_cmd": self._imp_res_cmd,
                 "ind_cmd": self._imp_ind_cmd,
+                "phase_suffix": None,
                 "note": "Mock mode",
             }
 
-        stat_candidates = ["OUTP:IMP:STAT", "SOUR:IMP:STAT", "OUTP:IMP:STATE", "IMP:STAT"]
-        res_candidates = ["OUTP:IMP:RES", "SOUR:IMP:RES", "OUTP:IMP:R", "IMP:RES"]
-        ind_candidates = ["OUTP:IMP:IND", "SOUR:IMP:IND", "OUTP:IMP:L", "IMP:IND"]
+        stat_candidates = [
+            "OUTP:IMP",
+            "OUTP:IMP:STAT",
+            "SOUR:IMP",
+            "SOUR:IMP:STAT",
+            "OUTP:IMP:STATE",
+            "IMP:STAT",
+        ]
+        res_candidates = [
+            "OUTP:IMP:RES:LEV",
+            "OUTP:IMP:RES",
+            "SOUR:IMP:RES:LEV",
+            "SOUR:IMP:RES",
+            "OUTP:IMP:R",
+            "IMP:RES:LEV",
+            "IMP:RES",
+        ]
+        ind_candidates = [
+            "OUTP:IMP:IND:LEV",
+            "OUTP:IMP:IND",
+            "SOUR:IMP:IND:LEV",
+            "SOUR:IMP:IND",
+            "OUTP:IMP:L",
+            "IMP:IND:LEV",
+            "IMP:IND",
+        ]
 
-        def _find_working_query(cands):
-            for header in cands:
-                self.clear_errors()
-                try:
-                    val = self.query(f"{header}?")
-                    ok, _ = self.check_last_error()
-                    if ok and val:
-                        return header, val
-                except Exception:
-                    pass
-            return None, None
+        def _find_working_query(cands: List[str]) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+            for suffix in (None, "A", "CH1"):
+                q_tail = f" {suffix}" if suffix else ""
+                for header in cands:
+                    self.clear_errors()
+                    try:
+                        val = self.query(f"{header}?{q_tail}")
+                        ok, _ = self.check_last_error()
+                        if ok and val:
+                            return header, val, suffix
+                    except Exception:
+                        pass
+            return None, None, None
 
-        stat_cmd, stat_val = _find_working_query(stat_candidates)
-        res_cmd, res_val = _find_working_query(res_candidates)
-        ind_cmd, ind_val = _find_working_query(ind_candidates)
+        stat_cmd, stat_val, stat_sfx = _find_working_query(stat_candidates)
+        res_cmd, res_val, res_sfx = _find_working_query(res_candidates)
+        ind_cmd, ind_val, ind_sfx = _find_working_query(ind_candidates)
         self.clear_errors()
 
         self._imp_stat_cmd = stat_cmd
         self._imp_res_cmd = res_cmd
         self._imp_ind_cmd = ind_cmd
+        self._imp_phase_suffix = res_sfx or ind_sfx or stat_sfx
 
         return {
             "supported": (res_cmd is not None and ind_cmd is not None),
@@ -571,6 +604,7 @@ class IT7912PController:
             "res_val": res_val,
             "ind_cmd": ind_cmd,
             "ind_val": ind_val,
+            "phase_suffix": self._imp_phase_suffix,
         }
 
     def set_virtual_dfacts_impedance(self, r_mohm: float, l_uh: float) -> bool:
@@ -586,20 +620,38 @@ class IT7912PController:
             return True
 
         if self._imp_res_cmd is None or self._imp_ind_cmd is None:
+            if self._imp_probe_attempted:
+                return False
             probe = self.probe_impedance_scpi()
             if not probe["supported"]:
                 print(
-                    "[Warning] Firmware did not recognize default OUTP:IMP:* queries. "
-                    "Check IT7900 Programming Guide SCPI header or toggle System->Source->Output impedance ON manually."
+                    "[Warning] Firmware did not recognize OUTP:IMP:*[:LEV] queries. "
+                    "Software Virtual RL Load still tracks L/R steps; check IT7900 Programming Guide for exact SCPI header."
                 )
                 return False
+            print(
+                f"[IT7912P] Locked Virtual D-FACTS SCPI: stat={self._imp_stat_cmd}, "
+                f"res={self._imp_res_cmd}, ind={self._imp_ind_cmd}, suffix={self._imp_phase_suffix}"
+            )
+
+        if self._imp_phase_suffix == "A":
+            phase_tails = [",A", ",B", ",C"] if self.three_phase else [",A"]
+        elif self._imp_phase_suffix == "CH1":
+            phase_tails = [",CH1", ",CH2", ",CH3"] if self.three_phase else [",CH1"]
+        else:
+            phase_tails = [""]
 
         if self._imp_stat_cmd and not self.imp_enabled:
-            self.write(f"{self._imp_stat_cmd} ON")
+            for tail in phase_tails:
+                self.write(f"{self._imp_stat_cmd} ON{tail}")
             self.imp_enabled = True
 
-        self.write(f"{self._imp_res_cmd} {self.current_r_mohm * 1e-3:.6f}")
-        self.write(f"{self._imp_ind_cmd} {self.current_l_uh * 1e-6:.9f}")
+        r_ohm_val = self.current_r_mohm * 1e-3
+        l_h_val = self.current_l_uh * 1e-6
+        for tail in phase_tails:
+            self.write(f"{self._imp_res_cmd} {r_ohm_val:.6f}{tail}")
+            self.write(f"{self._imp_ind_cmd} {l_h_val:.9f}{tail}")
+
         ok, err_msg = self.check_last_error()
         if not ok:
             print(f"[IT7912P Warning] Impedance write error: {err_msg}")
