@@ -392,7 +392,7 @@ if __name__ == "__main__":
     parser.add_argument("--v-rms", type=float, default=230.0, help="AC L-N RMS voltage (V)")
     parser.add_argument("--i-limit", type=float, default=15.0, help="Per-phase RMS protection current (A, max 30A in 3-phase)")
     parser.add_argument("--nominal-l", type=float, default=500.0, help="Nominal Virtual D-FACTS L (uH, max 1000uH)")
-    parser.add_argument("--delta-cap", type=float, default=0.20, help="Hardware impedance perturbation cap ratio (+/-0.20 = +/-20%)")
+    parser.add_argument("--delta-cap", type=float, default=0.20, help="Hardware impedance perturbation cap ratio (+/-0.20 = +/-20%%)")
     parser.add_argument(
         "--virtual-load",
         choices=["auto", "always", "never"],
